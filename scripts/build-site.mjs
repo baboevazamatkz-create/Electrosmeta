@@ -1,0 +1,17 @@
+import { execFileSync } from 'node:child_process';
+import { readFile, writeFile, mkdir, copyFile } from 'node:fs/promises';
+import { readdirSync } from 'node:fs';
+execFileSync('node',['node_modules/vite/bin/vite.js','build'],{stdio:'inherit'});
+const assets=readdirSync('dist/assets');
+const script=assets.find(name=>name.endsWith('.js'));
+const css=assets.find(name=>name.endsWith('.css'));
+let html=await readFile('dist/index.html','utf8');
+html=html.replace(/<script[^>]*src="\/assets\/[^\"]+"[^>]*><\/script>/,'<script type="module" src="/assets/app.js"></script>');
+html=html.replace(/<link[^>]*href="\/assets\/[^\"]+"[^>]*>/,'<link rel="stylesheet" href="/assets/app.css">');
+const worker=await readFile('worker/index.js','utf8');
+const files={'/':{body:html,type:'text/html; charset=utf-8'},'/index.html':{body:html,type:'text/html; charset=utf-8'},'/assets/app.js':{body:await readFile('dist/assets/'+script,'utf8'),type:'application/javascript; charset=utf-8'},'/assets/app.css':{body:await readFile('dist/assets/'+css,'utf8'),type:'text/css; charset=utf-8'}};
+let output=worker.replace('return env.ASSETS.fetch(request);',`const asset=${JSON.stringify(files)}[new URL(request.url).pathname];return asset ? new Response(asset.body,{headers:{'Content-Type':asset.type}}) : new Response('Not found',{status:404});`);
+await mkdir('dist/server',{recursive:true});
+await mkdir('dist/.openai',{recursive:true});
+await writeFile('dist/server/index.js',output);
+await copyFile('.openai/hosting.json','dist/.openai/hosting.json');
