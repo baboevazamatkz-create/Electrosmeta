@@ -1,5 +1,6 @@
 import XLSX from 'xlsx-js-style';
 import { createPdf, createExcel, saveFile, safeName } from './export.js';
+import { mergeState } from './sync.js';
 import './style.css';
 
 const app = document.querySelector('#app');
@@ -8,12 +9,28 @@ const money = value => new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2}).
 const qty = value => Math.max(0,Number(String(value).replace(',','.'))||0);
 const uid = () => crypto.randomUUID();
 const today = () => new Date().toISOString().slice(0,10);
-let data=null, estimateId=null, screen='list', settings='menu', returnScreen='list', users=[], search='', selectedSection='Все', saveQueue=Promise.resolve(), holdTimer, holdStart, guest=null, guestEstimateId=null, swipeStart=null;
+let data=null, syncedState=null, estimateId=null, screen='list', settings='menu', returnScreen='list', users=[], search='', selectedSection='Все', saveQueue=Promise.resolve(), holdTimer, holdStart, guest=null, guestEstimateId=null, swipeStart=null;
 const estimate = () => data.estimates.find(item=>item.id===estimateId);
 const sections = () => [...new Set(data.catalog.map(item=>item.section))];
 const totals = item => {const base=item.items.reduce((sum,row)=>sum+qty(row.quantity)*qty(row.price),0);return {base,final:base*(1-(Number(item.discountPercent)||0)/100)};};
 async function api(path,options={}){const response=await fetch('/api/'+path,{headers:{'Content-Type':'application/json'},...options});const result=await response.json();if(!response.ok)throw Object.assign(new Error(result.error),{status:response.status});return result;}
-function save(){const snapshot=structuredClone(data);saveQueue=saveQueue.then(async()=>{try{const result=await api('state',{method:'PUT',body:JSON.stringify({state:snapshot,revision:data.revision})});data.revision=result.revision;}catch(error){alert(error.status===409?'Данные изменились на другом устройстве. Обновите страницу.':error.message);}});return saveQueue;}
+function save(){const snapshot=structuredClone(data), originalBase=structuredClone(syncedState);saveQueue=saveQueue.then(async()=>{
+ let base=originalBase, candidate=snapshot, latest=structuredClone(syncedState), conflicted=false;
+ for(let attempt=0;attempt<5;attempt++){
+  candidate=mergeState(base,candidate,latest);base=latest;
+  try{
+   const result=await api('state',{method:'PUT',body:JSON.stringify({state:candidate,revision:latest.revision})});
+   syncedState=structuredClone(result);
+   if(conflicted){data=mergeState(snapshot,data,result);render();}else data.revision=result.revision;
+   return;
+  }catch(error){
+   if(error.status!==409){alert('Не удалось сохранить: '+error.message);return;}
+   conflicted=true;
+   try{latest=await api('state');}catch(refreshError){alert('Не удалось обновить данные: '+refreshError.message);return;}
+  }
+ }
+ alert('Не удалось согласовать изменения между устройствами. Попробуйте ещё раз.');
+});return saveQueue;}
 function update(fn){fn();render();save();}
 function newEstimate(template){const item={id:uid(),title:'Стоимость электромонтажных работ',object:'',customer:'',date:today(),items:template?structuredClone(template.items).map(row=>({...row,id:uid()})):[],photos:[],discountPercent:0,templateId:template?.id,createdAt:Date.now()};data.estimates.unshift(item);estimateId=item.id;screen='editor';render();save();}
 function field(label,key,value,type='text'){return `<label class="field"><span>${label}</span><input data-field="${key}" type="${type}" value="${esc(value)}"></label>`;}
@@ -36,13 +53,13 @@ function sheet(content){const root=document.createElement('div');root.className=
 function workEditor(row,fromCatalog=false){const root=sheet(`<form class="edit-form"><div class="sheet-head"><h2>${row?'Изменить работу':'Новая работа'}</h2><button type="button" data-close aria-label="Закрыть">×</button></div><label class="field">Название<input name="name" required value="${esc(row?.name)}"></label><div class="two-fields"><label class="field">Ед. изм.<input name="unit" required value="${esc(row?.unit||'шт.')}"></label><label class="field">Цена, ₽<input name="price" type="number" min="0" step="0.01" required value="${row?.price??0}"></label></div><label class="field">Раздел<input name="section" required value="${esc(row?.section||'Общие работы')}"></label><div class="sheet-actions">${row&&!fromCatalog?'<button type="button" class="text-button danger" id="remove-work">Убрать из расчёта</button>':''}<button class="primary">Сохранить</button></div></form>`);root.querySelector('form').addEventListener('submit',event=>{event.preventDefault();const form=new FormData(event.target);const fields={name:String(form.get('name')).trim(),unit:String(form.get('unit')).trim(),price:qty(form.get('price')),section:String(form.get('section')).trim()};update(()=>{if(row)Object.assign(row,fields);else data.catalog.push({id:uid(),...fields});});root.remove();});root.querySelector('#remove-work')?.addEventListener('click',()=>{update(()=>estimate().items=estimate().items.filter(item=>item.id!==row.id));root.remove();});}
 function workPicker(){const root=sheet(`<div class="sheet-head"><h2>Добавить работу</h2><button data-close aria-label="Закрыть">×</button></div><input id="picker-search" placeholder="Поиск по работам"><div id="picker-list" class="picker-list"></div>`);const input=root.querySelector('#picker-search');const draw=()=>{const q=input.value.toLowerCase();root.querySelector('#picker-list').innerHTML=data.catalog.filter(row=>row.name.toLowerCase().includes(q)).map(row=>`<button data-pick="${row.id}"><span><strong>${esc(row.name)}</strong><small>${esc(row.section)} · ${esc(row.unit)}</small></span><b>${money(row.price)}</b></button>`).join('')||'<div class="empty">Ничего не найдено</div>';};input.addEventListener('input',draw);root.addEventListener('click',event=>{const pick=event.target.closest('[data-pick]');if(!pick)return;const row=data.catalog.find(item=>item.id===pick.dataset.pick);update(()=>estimate().items.push({...structuredClone(row),id:uid(),quantity:1}));root.remove();});draw();input.focus();}
 function templatePicker(){const root=sheet(`<div class="sheet-head"><h2>Выбрать шаблон</h2><button data-close aria-label="Закрыть">×</button></div><div class="picker-list">${data.templates.map(row=>`<button data-template="${row.id}"><span><strong>${esc(row.title)}</strong><small>${row.items.length} работ</small></span></button>`).join('')||'<div class="empty">Шаблонов пока нет</div>'}</div>`);root.addEventListener('click',event=>{const button=event.target.closest('[data-template]');if(!button)return;const template=data.templates.find(row=>row.id===button.dataset.template);if(screen==='editor'||screen==='details'){const item=estimate();if(item.items.length&&!confirm('Заменить работы текущего расчёта выбранным шаблоном?'))return;update(()=>{item.items=structuredClone(template.items).map(row=>({...row,id:uid()}));item.templateId=template.id;});screen='editor';render();}else newEstimate(template);root.remove();});}
-app.addEventListener('submit',async event=>{if(event.target.id!=='login-form')return;event.preventDefault();try{await api('login',{method:'POST',body:JSON.stringify({name:new FormData(event.target).get('name')})});data=await api('state');screen='list';render();}catch(error){alert(error.message);}});
+app.addEventListener('submit',async event=>{if(event.target.id!=='login-form')return;event.preventDefault();try{await api('login',{method:'POST',body:JSON.stringify({name:new FormData(event.target).get('name')})});data=await api('state');syncedState=structuredClone(data);screen='list';render();}catch(error){alert(error.message);}});
 document.addEventListener('click',async event=>{const exportButton=event.target.closest('[data-export]');if(exportButton){const format=exportButton.dataset.export,item=settings==='guest-detail'&&screen==='settings'?guest?.estimates.find(row=>row.id===guestEstimateId):estimate(),profile=settings==='guest-detail'&&screen==='settings'?guest.profile:data.profile,filename=safeName(item.object||item.title)+'.'+format,original=exportButton.innerHTML;try{exportButton.disabled=true;exportButton.textContent='Подготовка файла…';const blob=format==='pdf'?await createPdf(item,profile):createExcel(item,profile);await saveFile(blob,filename);}catch(error){if(error.name!=='AbortError')alert('Не удалось сохранить файл: '+error.message);}finally{setTimeout(()=>{if(exportButton.isConnected){exportButton.innerHTML=original;exportButton.disabled=false;}},1200);}return;}const settingsButton=event.target.closest('[data-settings]');if(settingsButton){settings=settingsButton.dataset.settings;if(settings==='guests')try{users=await api('users');}catch(error){alert(error.message);}render();return;}const button=event.target.closest('[data-action]');if(!button)return;const action=button.dataset.action,id=button.dataset.id,item=['editor','details'].includes(screen)?estimate():null;
  if(action==='home'){screen='list';render();return;}
  if(action==='back'){if(screen==='details')screen='editor';else if(screen==='settings'&&settings==='guest-detail')settings='guest-list';else if(screen==='settings'&&settings==='guest-list')settings='guests';else if(screen==='settings'&&settings!=='menu')settings='menu';else if(screen==='settings')screen=returnScreen;else screen='list';render();return;}
  if(action==='choose-template'){templatePicker();return;}
  if(action==='settings'){if(screen!=='settings')returnScreen=screen;screen='settings';settings='menu';render();return;}
- if(action==='logout'){await api('logout',{method:'POST'});data=null;users=await api('users');render();return;}
+ if(action==='logout'){await api('logout',{method:'POST'});data=null;syncedState=null;users=await api('users');render();return;}
  if(action==='new'){newEstimate();return;}
  if(action==='open'){estimateId=id;screen='editor';render();return;}
  if(action==='add-work'){workPicker();return;}
@@ -70,4 +87,4 @@ app.addEventListener('pointermove',event=>{if(swipeStart&&Math.abs(event.clientX
 for(const type of ['pointerup','pointercancel'])app.addEventListener(type,()=>{swipeStart=null;if(holdTimer)clearTimeout(holdTimer);holdTimer=null;});
 app.addEventListener('contextmenu',event=>{const target=event.target.closest('[data-hold]');if(target){event.preventDefault();const row=estimate()?.items.find(item=>item.id===target.dataset.hold);if(row)workEditor(row);}});
 app.addEventListener('keydown',event=>{const target=event.target.closest('[data-hold]');if(target&&['Enter',' '].includes(event.key)){event.preventDefault();const row=estimate()?.items.find(item=>item.id===target.dataset.hold);if(row)workEditor(row);}});
-(async()=>{try{data=await api('state');}catch{users=await api('users');}render();})();
+(async()=>{try{data=await api('state');syncedState=structuredClone(data);}catch{users=await api('users');}render();})();
