@@ -36,6 +36,12 @@ http.createServer(async (req,res) => {
   if (url.pathname.startsWith('/api/')) {
    const person=user(req);
    if (!person) return send(res,401,{error:'Выберите профиль'});
+   if (url.pathname === '/api/guest/estimates' && req.method === 'GET') {
+    const colleague=db.prepare('SELECT name,state FROM users WHERE name=?').get(url.searchParams.get('name')||'');
+    if(!colleague)return send(res,404,{error:'Профиль не найден'});
+    const state=JSON.parse(colleague.state);
+    return send(res,200,{name:colleague.name,estimates:state.estimates,profile:state.profile});
+   }
    if (url.pathname === '/api/state' && req.method === 'GET') { const state=JSON.parse(person.state); if(!state.catalogSeeded){const ids=new Set(state.catalog.map(row=>row.id));state.catalog.push(...initialCatalog.filter(row=>!ids.has(row.id)));state.catalogSeeded=true;} if(!state.houseTemplateSeeded){if(!state.templates.some(row=>row.title==='Частный дом'))state.templates.push(houseTemplate);state.houseTemplateSeeded=true;} return send(res,200,{name:person.name,...state}); }
    if (url.pathname === '/api/state' && req.method === 'PUT') {
     const { state, revision } = await body(req);

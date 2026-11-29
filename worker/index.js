@@ -30,6 +30,12 @@ async function handle(request,env) {
   const token=getToken(request);
   const person=token ? await env.DB.prepare('SELECT users.* FROM sessions JOIN users ON users.id=sessions.user_id WHERE token=? AND expires>?').bind(token,Date.now()).first():null;
   if(!person)return respond({error:'Выберите профиль'},401);
+  if(path==='/api/guest/estimates' && request.method==='GET'){
+   const colleague=await env.DB.prepare('SELECT name,state FROM users WHERE name=?').bind(new URL(request.url).searchParams.get('name')||'').first();
+   if(!colleague)return respond({error:'Профиль не найден'},404);
+   const state=JSON.parse(colleague.state);
+   return respond({name:colleague.name,estimates:state.estimates,profile:state.profile});
+  }
   if(path==='/api/state' && request.method==='GET'){const state=JSON.parse(person.state);if(!state.catalogSeeded){const ids=new Set(state.catalog.map(row=>row.id));state.catalog.push(...initialCatalog.filter(row=>!ids.has(row.id)));state.catalogSeeded=true;}if(!state.houseTemplateSeeded){if(!state.templates.some(row=>row.title==='Частный дом'))state.templates.push(houseTemplate);state.houseTemplateSeeded=true;}return respond({name:person.name,...state});}
   if(path==='/api/state' && request.method==='PUT'){
    const {state,revision}=await parse(request);

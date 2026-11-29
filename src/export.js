@@ -5,16 +5,12 @@ import XLSX from 'xlsx-js-style';
 const amount = value => new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 }).format(Number(value) || 0);
 const quantityText = value => new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 }).format(Number(value) || 0);
 const safeName = value => String(value || 'Расчёт работ').replace(/[\\/:*?"<>|]/g, '_');
-const activeRows = estimate => estimate.items;
+const activeRows = estimate => estimate.items.filter(item => Number(item.quantity) > 0);
 const total = estimate => {
   const base = estimate.items.reduce((sum, item) => sum + Number(item.price) * Number(item.quantity), 0);
-  const surcharges = (estimate.surcharges || []).map(item => ({ label: item.label || 'Доплата', value: Number(item.value) || 0, sum: base * (Number(item.value) || 0) / 100 }));
-  const legacy = (estimate.adjustments || []).map(item => ({ label: item.label || 'Корректировка', value: item.value, sum: item.kind === 'percent' ? base * Number(item.value) / 100 : Number(item.value) }));
-  const extra = surcharges.reduce((sum, item) => sum + item.sum, 0);
-  const legacyTotal = legacy.reduce((sum, item) => sum + item.sum, 0);
   const discountPercent = Number(estimate.discountPercent) || 0;
-  const discount = (base + extra + legacyTotal) * discountPercent / 100;
-  return { base, surcharges, legacy, discountPercent, discount, final: base + extra + legacyTotal - discount };
+  const discount = base * discountPercent / 100;
+  return { base, discountPercent, discount, final: base - discount };
 };
 const dateText = value => value ? value.split('-').reverse().join('.') : '';
 
@@ -25,7 +21,7 @@ export async function createPdf(estimate, profile) {
   const bold = await pdf.embedFont(await (await fetch('/fonts/Onest-SemiBold.ttf')).arrayBuffer());
   const pageWidth = 595.28, pageHeight = 841.89;
   const left = 48, right = 548, width = right - left;
-  const positions = [48, 71, 359, 401, 468, 510, 548];
+  const positions = [48, 72, 314, 360, 423, 467, 548];
   const ink = rgb(.08,.08,.08), blue = rgb(.01,.36,.76);
   let page, y, count = 0;
   const draw = (value, x, top, size = 8.5, font = regular, align = 'left') => {
@@ -38,6 +34,12 @@ export async function createPdf(estimate, profile) {
     if (regular.widthOfTextAtSize(text, size) <= maxWidth) return text;
     while (text.length && regular.widthOfTextAtSize(text + '…', size) > maxWidth) text = text.slice(0, -1);
     return text + '…';
+  };
+  const numericCell = (value, x, maxWidth, top, font = regular) => {
+    const label = String(value);
+    let size = 8.2;
+    while (size > 5.5 && font.widthOfTextAtSize(label, size) > maxWidth) size -= .2;
+    draw(font.widthOfTextAtSize(label, size) <= maxWidth ? label : fit(label, maxWidth, size), x, top, size, font, 'right');
   };
   const rule = () => page.drawLine({ start: { x: left, y }, end: { x: right, y }, color: blue, thickness: .8 });
   const addPage = () => { page = pdf.addPage([pageWidth, pageHeight]); y = pageHeight - 34; };
@@ -66,8 +68,8 @@ export async function createPdf(estimate, profile) {
     try {
       const bytes = logo.startsWith('data:') ? Uint8Array.from(atob(logo.split(',')[1]), char => char.charCodeAt(0)) : await (await fetch(logo)).arrayBuffer();
       const image = logo.includes('image/png') ? await pdf.embedPng(bytes) : await pdf.embedJpg(bytes);
-      const scale = Math.min(95 / image.width, 54 / image.height);
-      page.drawImage(image, { x: right - image.width * scale, y: pageHeight - 136, width: image.width * scale, height: image.height * scale });
+      const scale = Math.min(142.5 / image.width, 81 / image.height);
+      page.drawImage(image, { x: right - image.width * scale, y: pageHeight - 145, width: image.width * scale, height: image.height * scale });
     } catch (error) { console.warn('Логотип не добавлен', error); }
   }
   y -= 9; tableHeader();
@@ -85,12 +87,12 @@ export async function createPdf(estimate, profile) {
     if (y < 69) { addPage(); tableHeader(); }
     count++;
     const quantity = Number(item.quantity) || 0;
-    draw(count, positions[0] + 5, y, 8.2);
+    draw(count, (positions[0] + positions[1]) / 2, y, 8.2, regular, 'center');
     draw(fit(item.name, positions[2] - positions[1] - 5, 8.2), positions[1] + 2, y, 8.2);
-    draw(item.unit, positions[3] - 2, y, 8.2, regular, 'right');
-    draw(amount(item.price) + ' руб.', positions[4] - 2, y, 8.2, regular, 'right');
-    if (quantity) draw(quantityText(quantity), positions[5] - 3, y, 8.2, regular, 'right');
-    draw(quantity ? amount(quantity * Number(item.price)) + ' руб.' : '-', right - 2, y, 8.2, regular, 'right');
+    numericCell(item.unit, positions[3] - 2, positions[3] - positions[2] - 4, y);
+    numericCell(amount(item.price) + ' руб.', positions[4] - 2, positions[4] - positions[3] - 4, y);
+    numericCell(quantityText(quantity), positions[5] - 3, positions[5] - positions[4] - 5, y);
+    numericCell(amount(quantity * Number(item.price)) + ' руб.', right - 2, right - positions[5] - 4, y);
     y -= 11.6; rule();
   }
   const values = total(estimate);
@@ -98,17 +100,25 @@ export async function createPdf(estimate, profile) {
     if (y < 48) addPage();
     draw(label, positions[1] + 2, y - 1, 8.5, emphasize ? bold : regular);
     if (percent) draw(percent, positions[4] - 6, y - 1, 8.5, regular, 'right');
-    draw(amount(value) + ' руб.', right - 2, y - 1, 8.5, emphasize ? bold : regular, 'right');
+    numericCell(amount(value) + ' руб.', right - 2, right - positions[5] - 4, y - 1, emphasize ? bold : regular);
     y -= 13; rule();
   };
   summary('ИТОГО', values.base, true);
-  for (const item of values.surcharges) summary(item.label, item.sum, false, amount(item.value) + '%');
-  for (const item of values.legacy) summary(item.label, item.sum);
   if (values.discountPercent) summary('Персональная скидка', values.discount, false, amount(values.discountPercent) + '%');
   summary(values.discountPercent ? 'ИТОГО со скидкой' : 'ИТОГО К ОПЛАТЕ', values.final, true);
   if (profile.details) {
     y -= 20;
     for (const line of profile.details.split('\n')) { if (y < 35) addPage(); draw(fit(line, width, 7.5), left, y, 7.5); y -= 11; }
+  }
+  for (const photo of estimate.photos || []) {
+    try {
+      const bytes = Uint8Array.from(atob(photo.dataUrl.split(',')[1]), char => char.charCodeAt(0));
+      const image = photo.dataUrl.startsWith('data:image/png') ? await pdf.embedPng(bytes) : await pdf.embedJpg(bytes);
+      addPage();
+      draw('Фото объекта', left, y, 12, bold);
+      const scale = Math.min(width / image.width, (pageHeight - 100) / image.height);
+      page.drawImage(image, { x: left + (width - image.width * scale) / 2, y: pageHeight - 62 - image.height * scale, width: image.width * scale, height: image.height * scale });
+    } catch (error) { console.warn('Фото не добавлено', error); }
   }
   return new Blob([await pdf.save()], { type: 'application/pdf' });
 }
@@ -123,7 +133,6 @@ export function createExcel(estimate,profile){
   const values=total(estimate);
   const summaryStart=rows.length;
   rows.push(['','ИТОГО','','','',values.base]);
-  for(const item of [...values.surcharges,...values.legacy])rows.push(['',item.label,'',`${item.value}%`,'',item.sum]);
   if(values.discountPercent)rows.push(['','Персональная скидка','',`${values.discountPercent}%`,'',values.discount]);
   rows.push(['',values.discountPercent?'ИТОГО со скидкой':'ИТОГО К ОПЛАТЕ','','','',values.final]);
   if(profile.details)rows.push([],['Реквизиты'],...profile.details.split('\n').map(line=>[line]));
@@ -132,7 +141,7 @@ export function createExcel(estimate,profile){
   sheet['!rows']=rows.map((_,i)=>({hpt:i===0||i===1?25:i===8?30:sectionRows.includes(i)?23:21}));
   const merges=[{s:{r:0,c:0},e:{r:0,c:5}},{s:{r:1,c:0},e:{r:1,c:5}}];
   for(const r of [3,4,5,6,...sectionRows])merges.push({s:{r,c:0},e:{r,c:5}});
-  for(let r=summaryStart;r<summaryStart+values.surcharges.length+values.legacy.length+(values.discountPercent?1:0)+2;r++)merges.push({s:{r,c:1},e:{r,c:4}});
+  for(let r=summaryStart;r<summaryStart+(values.discountPercent?1:0)+2;r++)merges.push({s:{r,c:1},e:{r,c:4}});
   sheet['!merges']=merges;
   const edge={style:'thin',color:{rgb:'0065BC'}};
   for(let r=0;r<rows.length;r++){
@@ -140,8 +149,8 @@ export function createExcel(estimate,profile){
       const address=XLSX.utils.encode_cell({r,c});
       const cell=sheet[address];
       if(!cell)continue;
-      const isHeading=r===8,isSection=sectionRows.includes(r),isSummary=r>=summaryStart&&r<summaryStart+values.surcharges.length+values.legacy.length+(values.discountPercent?1:0)+2;
-      cell.s={font:{name:'Arial',sz:r<=1?14:9,bold:r<=1||isHeading||isSection||isSummary,color:{rgb:'111111'}},alignment:{vertical:'center',horizontal:r<=1||isHeading||isSection?'center':c>=3?'right':'left',wrapText:true},border:r>=8?{bottom:edge}:undefined};
+      const isHeading=r===8,isSection=sectionRows.includes(r),isSummary=r>=summaryStart&&r<summaryStart+(values.discountPercent?1:0)+2;
+      cell.s={font:{name:'Arial',sz:r<=1?14:9,bold:r<=1||isHeading||isSection||isSummary,color:{rgb:'111111'}},alignment:{vertical:'center',horizontal:c===0||r<=1||isHeading||isSection?'center':c>=3?'right':'left',wrapText:true},border:r>=8?{bottom:edge}:undefined};
       if((c===3||c===5)&&typeof cell.v==='number')cell.z='#,##0\" руб.\";[Red]-#,##0\" руб.\";\"-\"';
       if(c===4&&typeof cell.v==='number')cell.z='0.##;-0.##;\"-\"';
     }
