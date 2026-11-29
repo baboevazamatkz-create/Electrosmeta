@@ -1,0 +1,55 @@
+import http from 'node:http';
+import { readFile, mkdir } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { resolve, extname } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+
+const port = Number(process.env.PORT || 3001);
+await mkdir('data', { recursive: true });
+const db = new DatabaseSync('data/app.sqlite');
+db.exec('CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, state TEXT NOT NULL); CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires INTEGER NOT NULL)');
+const send = (res, code, value) => { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control':'no-store' }); res.end(JSON.stringify(value)); };
+const body = async req => { let raw=''; for await (const chunk of req) { raw += chunk; if (raw.length > 5_000_000) throw Error('Слишком большой файл'); } return JSON.parse(raw || '{}'); };
+const user = req => { const token = /(?:^|; )session=([^;]+)/.exec(req.headers.cookie || '')?.[1]; return token && db.prepare('SELECT users.* FROM sessions JOIN users ON users.id=sessions.user_id WHERE token=? AND expires>?').get(token, Date.now()); };
+http.createServer(async (req,res) => {
+ try {
+  const url = new URL(req.url, 'http://localhost');
+  if (url.pathname === '/api/users' && req.method === 'GET') return send(res,200,db.prepare('SELECT name FROM users ORDER BY name').all());
+  if (url.pathname === '/api/login' && req.method === 'POST') {
+   const name = String((await body(req)).name || '').trim().replace(/\s+/g,' ');
+   if (name.length < 2 || name.length > 50) return send(res,400,{error:'Введите имя от 2 до 50 символов'});
+   let person = db.prepare('SELECT * FROM users WHERE name=?').get(name);
+   if (!person) {
+    const initial = { catalog: [], estimates: [], templates: [], profile: { name: '', details: '', logo: '' }, revision: 0 };
+    db.prepare('INSERT INTO users(name,state) VALUES(?,?)').run(name,JSON.stringify(initial));
+    person = db.prepare('SELECT * FROM users WHERE name=?').get(name);
+   }
+   const token = randomBytes(32).toString('hex');
+   db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(token,person.id,Date.now()+30*86400000);
+   res.setHeader('Set-Cookie',`session=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000${process.env.NODE_ENV==='production' ? '; Secure' : ''}`);
+   return send(res,200,{name:person.name});
+  }
+  if (url.pathname === '/api/logout' && req.method === 'POST') { const token=/(?:^|; )session=([^;]+)/.exec(req.headers.cookie||'')?.[1]; if(token) db.prepare('DELETE FROM sessions WHERE token=?').run(token); res.setHeader('Set-Cookie','session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0'); return send(res,200,{ok:true}); }
+  if (url.pathname.startsWith('/api/')) {
+   const person=user(req);
+   if (!person) return send(res,401,{error:'Выберите профиль'});
+   if (url.pathname === '/api/state' && req.method === 'GET') return send(res,200,{name:person.name,...JSON.parse(person.state)});
+   if (url.pathname === '/api/state' && req.method === 'PUT') {
+    const { state, revision } = await body(req);
+    const current = JSON.parse(person.state);
+    if (revision !== current.revision) return send(res,409,{error:'Данные обновлены на другом устройстве',state:current});
+    if (!state || !Array.isArray(state.catalog) || !Array.isArray(state.estimates) || !Array.isArray(state.templates) || !state.profile) return send(res,400,{error:'Некорректные данные'});
+    state.revision=current.revision+1;
+    db.prepare('UPDATE users SET state=? WHERE id=?').run(JSON.stringify(state),person.id);
+    return send(res,200,{name:person.name,...state});
+   }
+   return send(res,404,{error:'Не найдено'});
+  }
+  const path = resolve('dist', '.'+url.pathname);
+  if (!path.startsWith(resolve('dist')+'/') && path !== resolve('dist')) { res.writeHead(403); return res.end(); }
+  const file = existsSync(path) && extname(path) ? path : resolve('dist/index.html');
+  const types={'.html':'text/html','.js':'application/javascript','.css':'text/css','.svg':'image/svg+xml'};
+  const bytes=await readFile(file); res.writeHead(200,{'Content-Type':(types[extname(file)]||'application/octet-stream')+'; charset=utf-8'});res.end(bytes);
+ } catch(error) { send(res,500,{error:error.message}); }
+}).listen(port,()=>console.log(`Listening on ${port}`));
