@@ -1,4 +1,4 @@
-# Электросмета
+# Electrosmeta
 
 Рабочее приложение: https://electrosmeta-baboev.atomicbrink3.chatgpt.site
 
