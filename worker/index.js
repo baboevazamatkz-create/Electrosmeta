@@ -13,7 +13,7 @@ async function handle(request,env) {
   if(name.length<2||name.length>50)return respond({error:'Введите имя от 2 до 50 символов'},400);
   let person=await env.DB.prepare('SELECT * FROM users WHERE name=?').bind(name).first();
   if(!person){
-   const initial={catalog:initialCatalog,estimates:[],templates:[],profile:{name:'',details:'',logo:''},revision:0};
+   const initial={catalog:initialCatalog,catalogSeeded:true,estimates:[],templates:[],profile:{name:'',details:'',logo:''},revision:0};
    await env.DB.prepare('INSERT OR IGNORE INTO users(name,state) VALUES(?,?)').bind(name,JSON.stringify(initial)).run();
    person=await env.DB.prepare('SELECT * FROM users WHERE name=?').bind(name).first();
   }
@@ -29,7 +29,7 @@ async function handle(request,env) {
   const token=getToken(request);
   const person=token ? await env.DB.prepare('SELECT users.* FROM sessions JOIN users ON users.id=sessions.user_id WHERE token=? AND expires>?').bind(token,Date.now()).first():null;
   if(!person)return respond({error:'Выберите профиль'},401);
-  if(path==='/api/state' && request.method==='GET'){const state=JSON.parse(person.state);if(!state.catalog.length)state.catalog=initialCatalog;return respond({name:person.name,...state});}
+  if(path==='/api/state' && request.method==='GET'){const state=JSON.parse(person.state);if(!state.catalogSeeded){const ids=new Set(state.catalog.map(row=>row.id));state.catalog.push(...initialCatalog.filter(row=>!ids.has(row.id)));state.catalogSeeded=true;}return respond({name:person.name,...state});}
   if(path==='/api/state' && request.method==='PUT'){
    const {state,revision}=await parse(request);
    const old=JSON.parse(person.state);

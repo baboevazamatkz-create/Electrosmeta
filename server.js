@@ -22,7 +22,7 @@ http.createServer(async (req,res) => {
    if (name.length < 2 || name.length > 50) return send(res,400,{error:'Введите имя от 2 до 50 символов'});
    let person = db.prepare('SELECT * FROM users WHERE name=?').get(name);
    if (!person) {
-    const initial = { catalog: initialCatalog, estimates: [], templates: [], profile: { name: '', details: '', logo: '' }, revision: 0 };
+    const initial = { catalog: initialCatalog, catalogSeeded: true, estimates: [], templates: [], profile: { name: '', details: '', logo: '' }, revision: 0 };
     db.prepare('INSERT INTO users(name,state) VALUES(?,?)').run(name,JSON.stringify(initial));
     person = db.prepare('SELECT * FROM users WHERE name=?').get(name);
    }
@@ -35,7 +35,7 @@ http.createServer(async (req,res) => {
   if (url.pathname.startsWith('/api/')) {
    const person=user(req);
    if (!person) return send(res,401,{error:'Выберите профиль'});
-   if (url.pathname === '/api/state' && req.method === 'GET') { const state=JSON.parse(person.state); if(!state.catalog.length)state.catalog=initialCatalog; return send(res,200,{name:person.name,...state}); }
+   if (url.pathname === '/api/state' && req.method === 'GET') { const state=JSON.parse(person.state); if(!state.catalogSeeded){const ids=new Set(state.catalog.map(row=>row.id));state.catalog.push(...initialCatalog.filter(row=>!ids.has(row.id)));state.catalogSeeded=true;} return send(res,200,{name:person.name,...state}); }
    if (url.pathname === '/api/state' && req.method === 'PUT') {
     const { state, revision } = await body(req);
     const current = JSON.parse(person.state);
