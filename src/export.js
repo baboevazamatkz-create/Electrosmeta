@@ -162,14 +162,6 @@ export function createExcel(estimate,profile){
 }
 
 export async function saveFile(blob,filename){
-  if(window.showSaveFilePicker){
-    try {
-      const handle=await window.showSaveFilePicker({suggestedName:filename,types:[{description:blob.type,accept:{[blob.type]:[filename.slice(filename.lastIndexOf('.'))]}}]});
-      const stream=await handle.createWritable();await stream.write(blob);await stream.close();return;
-    } catch(error) {
-      if(error.name==='AbortError')throw error;
-    }
-  }
   const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download=filename;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
 }
 export {safeName};
