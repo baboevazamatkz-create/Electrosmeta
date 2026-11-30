@@ -3,7 +3,6 @@ import fontkit from '@pdf-lib/fontkit';
 
 const amount = value => new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 }).format(Number(value) || 0);
 const quantityText = value => new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 }).format(Number(value) || 0);
-const safeName = value => String(value || 'Расчёт работ').replace(/[\\/:*?"<>|]/g, '_');
 const activeRows = estimate => estimate.items.filter(item => Number(item.quantity) > 0);
 const total = estimate => {
   const base = estimate.items.reduce((sum, item) => sum + Number(item.price) * Number(item.quantity), 0);
@@ -116,8 +115,3 @@ export async function createPdf(estimate, profile) {
   summary(values.discountPercent ? 'ИТОГО со скидкой' : 'ИТОГО К ОПЛАТЕ', values.final, true);
   return new Blob([await pdf.save()], { type: 'application/pdf' });
 }
-
-export async function saveFile(blob,filename){
-  const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download=filename;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
-}
-export {safeName};

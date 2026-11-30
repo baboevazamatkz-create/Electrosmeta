@@ -30,22 +30,36 @@ async function handle(request,env) {
   const token=getToken(request);
   const person=token ? await env.DB.prepare('SELECT users.* FROM sessions JOIN users ON users.id=sessions.user_id WHERE token=? AND expires>?').bind(token,Date.now()).first():null;
   if(!person)return respond({error:'Выберите профиль'},401);
+  if(path==='/api/admin/users' && request.method==='DELETE'){
+   if(person.name!=='Азамат')return respond({error:'Доступно только владельцу'},403);
+   const {name,code}=await parse(request);
+   const expected=String(env.ADMIN_DELETE_CODE||''),supplied=String(code||'');
+   let mismatch=expected.length^supplied.length;
+   for(let i=0;i<Math.max(expected.length,supplied.length);i++)mismatch|=(expected.charCodeAt(i)||0)^(supplied.charCodeAt(i)||0);
+   if(!expected||mismatch)return respond({error:'Неверный код владельца'},403);
+   const target=await env.DB.prepare('SELECT id,name FROM users WHERE name=?').bind(String(name||'')).first();
+   if(!target)return respond({error:'Профиль не найден'},404);
+   if(target.id===person.id)return respond({error:'Нельзя удалить свой профиль'},400);
+   await env.DB.batch([env.DB.prepare('DELETE FROM sessions WHERE user_id=?').bind(target.id),env.DB.prepare('DELETE FROM users WHERE id=?').bind(target.id)]);
+   return respond({ok:true,name:target.name});
+  }
   if(path==='/api/guest/estimates' && request.method==='GET'){
    const colleague=await env.DB.prepare('SELECT name,state FROM users WHERE name=?').bind(new URL(request.url).searchParams.get('name')||'').first();
    if(!colleague)return respond({error:'Профиль не найден'},404);
    const state=JSON.parse(colleague.state);
    return respond({name:colleague.name,estimates:state.estimates,profile:state.profile});
   }
-  if(path==='/api/state' && request.method==='GET'){const state=JSON.parse(person.state);if(!state.catalogSeeded){const ids=new Set(state.catalog.map(row=>row.id));state.catalog.push(...initialCatalog.filter(row=>!ids.has(row.id)));state.catalogSeeded=true;}if(!state.houseTemplateSeeded){if(!state.templates.some(row=>row.title==='Частный дом'))state.templates.push(houseTemplate);state.houseTemplateSeeded=true;}return respond({name:person.name,...state});}
+  if(path==='/api/state' && request.method==='GET'){const state=JSON.parse(person.state);if(!state.catalogSeeded){const ids=new Set(state.catalog.map(row=>row.id));state.catalog.push(...initialCatalog.filter(row=>!ids.has(row.id)));state.catalogSeeded=true;}if(!state.houseTemplateSeeded){if(!state.templates.some(row=>row.title==='Частный дом'))state.templates.push(houseTemplate);state.houseTemplateSeeded=true;}return respond({...state,name:person.name});}
   if(path==='/api/state' && request.method==='PUT'){
    const {state,revision}=await parse(request);
    const old=JSON.parse(person.state);
    if(revision!==old.revision)return respond({error:'Данные обновлены на другом устройстве',state:old},409);
    if(!state||!Array.isArray(state.catalog)||!Array.isArray(state.estimates)||!Array.isArray(state.templates)||!state.profile)return respond({error:'Некорректные данные'},400);
+   state.name=person.name;
    state.revision=old.revision+1;
    const updated=await env.DB.prepare('UPDATE users SET state=? WHERE id=? AND state=?').bind(JSON.stringify(state),person.id,person.state).run();
    if(!updated.meta.changes)return respond({error:'Данные обновлены на другом устройстве'},409);
-   return respond({name:person.name,...state});
+   return respond({...state,name:person.name});
   }
   return respond({error:'Не найдено'},404);
  }
