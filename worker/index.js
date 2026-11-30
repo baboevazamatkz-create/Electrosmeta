@@ -32,11 +32,7 @@ async function handle(request,env) {
   if(!person)return respond({error:'Выберите профиль'},401);
   if(path==='/api/admin/users' && request.method==='DELETE'){
    if(person.name!=='Азамат')return respond({error:'Доступно только владельцу'},403);
-   const {name,code}=await parse(request);
-   const expected=String(env.ADMIN_DELETE_CODE||''),supplied=String(code||'');
-   let mismatch=expected.length^supplied.length;
-   for(let i=0;i<Math.max(expected.length,supplied.length);i++)mismatch|=(expected.charCodeAt(i)||0)^(supplied.charCodeAt(i)||0);
-   if(!expected||mismatch)return respond({error:'Неверный код владельца'},403);
+   const {name}=await parse(request);
    const target=await env.DB.prepare('SELECT id,name FROM users WHERE name=?').bind(String(name||'')).first();
    if(!target)return respond({error:'Профиль не найден'},404);
    if(target.id===person.id)return respond({error:'Нельзя удалить свой профиль'},400);

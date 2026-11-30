@@ -2,7 +2,7 @@ import http from 'node:http';
 import { readFile, mkdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { resolve, extname } from 'node:path';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import initialCatalog from './src/catalog.json' with { type: 'json' };
 import houseTemplate from './src/private-house-template.json' with { type: 'json' };
@@ -38,10 +38,7 @@ http.createServer(async (req,res) => {
    if (!person) return send(res,401,{error:'Выберите профиль'});
    if (url.pathname === '/api/admin/users' && req.method === 'DELETE') {
     if (person.name !== 'Азамат') return send(res,403,{error:'Доступно только владельцу'});
-    const { name, code } = await body(req);
-    const expected=Buffer.from(process.env.ADMIN_DELETE_CODE||'');
-    const supplied=Buffer.from(String(code||''));
-    if (!expected.length || expected.length!==supplied.length || !timingSafeEqual(expected,supplied)) return send(res,403,{error:'Неверный код владельца'});
+    const { name } = await body(req);
     const target=db.prepare('SELECT id,name FROM users WHERE name=?').get(String(name||''));
     if (!target) return send(res,404,{error:'Профиль не найден'});
     if (target.id===person.id) return send(res,400,{error:'Нельзя удалить свой профиль'});
